@@ -1,0 +1,30 @@
+# Environment
+.env
+
+# Vector store (local dev only — use Pinecone in production)
+chroma_db/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.Python
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+
+# Evaluation results (generated, not source)
+evals/results_*.json
+
+# Jupyter
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/

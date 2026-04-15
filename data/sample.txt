@@ -1,0 +1,142 @@
+AI in Production: What Startups Actually Need to Know
+
+This document is an internal reference for engineering teams deploying large language models
+in production. It covers the practical patterns, trade-offs, and operational requirements
+that separate a working prototype from a system that can serve real users reliably.
+
+---
+
+WHAT IS RAG AND WHY IT MATTERS
+
+Retrieval-Augmented Generation (RAG) is the pattern of combining a retrieval system with a
+large language model so that answers are grounded in specific documents rather than only in
+the model's pretrained weights. In practice: a user asks a question, the system searches a
+vector database for the most relevant document chunks, injects those chunks into the prompt,
+and the LLM generates an answer constrained to that context.
+
+Why RAG over fine-tuning? Three reasons: (1) Cost — fine-tuning GPT-4o costs thousands of
+dollars and must be repeated every time your data changes. RAG updates instantly when you
+re-ingest documents. (2) Hallucination control — grounding answers in retrieved text gives
+the model an explicit escape hatch: "if it's not in the context, say you don't know."
+(3) Auditability — every answer can be traced to source chunks, which matters for enterprise
+customers and regulated industries.
+
+---
+
+CHUNKING STRATEGY
+
+Documents must be split into chunks before embedding. The chunk size and overlap are
+non-obvious parameters with significant impact on retrieval quality:
+
+- Chunk size (tokens): Smaller chunks (256-512 tokens) retrieve more precisely but may
+  lack context. Larger chunks (1000-2000 tokens) carry more context but dilute the
+  embedding signal. For general-purpose corpora, 1000 tokens is a reliable default.
+
+- Chunk overlap (tokens): Overlapping adjacent chunks by 10-20% prevents answers from
+  being split across a boundary. A question whose answer spans two chunks will still be
+  retrievable if those chunks overlap by 200 tokens.
+
+- Splitter type: RecursiveCharacterTextSplitter respects natural boundaries (paragraphs,
+  sentences) before falling back to arbitrary character splits. Always prefer this over
+  naive fixed-length splits for prose documents.
+
+---
+
+EMBEDDING MODELS
+
+OpenAI text-embedding-3-small (1536 dimensions) is the production default for most use
+cases. It is 5x cheaper than the previous ada-002 model while outperforming it on MTEB
+benchmarks. Use text-embedding-3-large only when you have measured a recall quality gap
+that justifies the cost. Never embed using a different model than the one used at query
+time — dimension mismatch causes silent retrieval failures.
+
+---
+
+VECTOR DATABASES
+
+ChromaDB is appropriate for development and single-machine deployments serving up to a
+few hundred thousand chunks. For production with multiple services or horizontal scaling,
+use Pinecone (managed, serverless) or Weaviate (self-hosted). The critical operations
+to benchmark before choosing: upsert throughput (ingestion speed), query latency at P99,
+and the behavior under concurrent load. A vector database that returns in 50ms at p50 but
+500ms at p99 will hurt user experience even if averages look good.
+
+---
+
+OBSERVABILITY IN LLMOps
+
+Monitoring an LLM application requires more than uptime checks. Every production query
+should be logged with: the full prompt (including injected context), the model response,
+token counts (prompt + completion separately), latency from first token to last, and any
+errors or retries. This data serves three purposes:
+
+1. Debugging: When a user reports a wrong answer, you need to replay the exact prompt
+   that produced it. Without full prompt logging, debugging is guesswork.
+
+2. Cost management: Token costs compound at scale. A 200-token context injection that
+   seemed cheap at 100 queries/day becomes expensive at 100,000 queries/day. Tracking
+   per-query token usage lets you set alerts and optimize prompts.
+
+3. Quality regression detection: LLM providers update models without notice. A model
+   update that shifts response style can silently degrade user experience. Continuous
+   evaluation on a golden test set, compared against a baseline, catches this.
+
+Langfuse is the recommended open-source LLMOps tool for this stack. It provides a
+callback-based integration with LangChain that requires zero changes to business logic.
+
+---
+
+EVALUATION FRAMEWORK
+
+A RAG system should be evaluated on four dimensions:
+
+- Faithfulness: Does the answer stay within what the retrieved context actually says?
+  Scores below 0.7 indicate the model is hallucinating or extrapolating.
+
+- Answer Relevancy: Does the answer directly address the question asked? Low scores
+  here usually indicate a prompt engineering problem, not a retrieval problem.
+
+- Context Precision: Of the chunks retrieved, what fraction were actually useful for
+  answering? Low precision means the retriever is pulling in noise.
+
+- Context Recall: Were all the chunks needed to answer the question retrieved? Low recall
+  means the retriever missed relevant content — typically a chunking or embedding problem.
+
+RAGAS is the standard library for computing these metrics automatically. The recommended
+workflow: build a test set of 20-50 question/ground-truth pairs, run RAGAS after every
+significant change to chunking, embedding, retrieval parameters, or the prompt, and track
+scores over time. Never deploy a change that regresses faithfulness below 0.75.
+
+---
+
+COST OPTIMIZATION
+
+The main levers for reducing LLM API costs in production:
+
+1. Semantic caching: Cache embeddings and responses for near-duplicate queries. A query
+   cache that hits 30% of traffic reduces both latency and cost by that fraction.
+
+2. Prompt compression: Long context windows are expensive. Summarize or compress retrieved
+   chunks before injection if they exceed 2000 tokens. Rerankers (e.g., Cohere Rerank)
+   can also filter the top-k to top-2 before the final LLM call.
+
+3. Model routing: Use GPT-4o-mini for simple factual lookups and GPT-4o for complex
+   reasoning. A classifier that routes ~60% of queries to the cheaper model can cut
+   costs by 40-50% with negligible quality impact.
+
+4. Batch embeddings: During ingestion, embed in batches of 100 rather than one-by-one.
+   OpenAI's batch API charges 50% less for non-real-time workloads.
+
+---
+
+PRODUCTION CHECKLIST
+
+Before going live with a RAG system, verify:
+- [ ] Evaluation baseline established (RAGAS scores on golden test set)
+- [ ] Langfuse tracing active on all queries
+- [ ] ChromaDB backed up or migrated to Pinecone
+- [ ] API keys stored in secrets manager (not .env in production)
+- [ ] Rate limit handling and retry logic in place
+- [ ] P99 latency measured under expected concurrent load
+- [ ] Fallback behavior defined for API outages
+- [ ] Cost alerts configured at token threshold
